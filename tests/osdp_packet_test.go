@@ -165,3 +165,49 @@ func TestMessageReceive(t *testing.T) {
 // 	}
 // 	require.Equal(t, correctMessage, message)
 // }
+
+// Secure frames with SEC_BLK_LEN < 2 previously underflowed the offset math and
+// read the CRC bytes past the end of the buffer, panicking the caller.
+func TestPacketFromBytesShortSecureBlockLength(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{"SEC_BLK_LEN=0", append([]byte{0x53, 0x80, 0x04, 0x01, 0x08, 0x00}, make([]byte, 255)...)},
+		{"SEC_BLK_LEN=1", append([]byte{0x53, 0x80, 0x06, 0x01, 0x08, 0x01}, make([]byte, 256)...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				_, err := osdp.NewPacketFromBytes(tc.payload)
+				require.Equal(t, osdp.InvalidSecureBlockLengthError, err)
+			})
+		})
+	}
+}
+
+// Sweep malformed headers to make sure NewPacketFromBytes never panics.
+func TestPacketFromBytesMalformedNoPanic(t *testing.T) {
+	for _, ctrl := range []byte{0x00, 0x04, 0x08, 0x0C} {
+		for secBlkLen := 0; secBlkLen < 256; secBlkLen++ {
+			for msgLen := 0; msgLen < 600; msgLen += 3 {
+				for delta := -2; delta <= 3; delta++ {
+					size := msgLen + delta
+					if size < 6 {
+						continue
+					}
+					payload := make([]byte, size)
+					copy(payload, []byte{0x53, 0x80, byte(msgLen), byte(msgLen >> 8), ctrl, byte(secBlkLen)})
+					func() {
+						defer func() {
+							if r := recover(); r != nil {
+								t.Fatalf("panic ctrl=%#x secBlkLen=%d msgLen=%d size=%d: %v", ctrl, secBlkLen, msgLen, size, r)
+							}
+						}()
+						osdp.NewPacketFromBytes(payload)
+					}()
+				}
+			}
+		}
+	}
+}
