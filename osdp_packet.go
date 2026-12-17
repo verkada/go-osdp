@@ -178,6 +178,9 @@ func NewPacketFromBytes(payload []byte) (*OSDPPacket, error) {
 	// Parse the message length
 	currentIndex++
 	messageLength := uint16(payload[currentIndex]) + uint16(payload[currentIndex+1])<<8
+	if messageLength < minimumPacketLengthUnsecure {
+		return nil, InvalidMessageLengthError
+	}
 	bytesRemaining := messageLength - minimumPacketLengthUnsecure
 	if len(payload) < int(messageLength) {
 		return nil, PacketIncompleteError
@@ -196,10 +199,14 @@ func NewPacketFromBytes(payload []byte) (*OSDPPacket, error) {
 	secureBlockType := byte(0x00)
 	secureBlockLength := byte(0x00)
 	secureBlockData := []byte{}
-	// TODO check the security block length if secure
 	if secure {
 		currentIndex += 1
 		secureBlockLength = payload[currentIndex]
+		// SEC_BLK_LEN includes its own length and type bytes, so it must be at least 2
+		// and cannot exceed the bytes remaining in the message
+		if secureBlockLength < 0x02 || uint16(secureBlockLength) > bytesRemaining {
+			return nil, InvalidSecureBlockLengthError
+		}
 		bytesRemaining -= uint16(secureBlockLength)
 		currentIndex += 1
 		secureBlockType = payload[currentIndex]
@@ -236,6 +243,9 @@ func NewPacketFromBytes(payload []byte) (*OSDPPacket, error) {
 	}
 
 	currentIndex += int(bytesRemaining)
+	if len(payload) < currentIndex+2 {
+		return nil, PacketIncompleteError
+	}
 
 	lsbChecksum := payload[currentIndex]
 	currentIndex++
